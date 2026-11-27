@@ -246,6 +246,19 @@ function importJSON(text) {
 }
 return { VERSION, SHOW_MISSING, uid, newClip, newScene, emptyReel, normalizeReel, parseTime, fmt, fmtTotal, fmtInput, clipInfo, computedDuration, computedDurationAll, moveScene, missing, totals, sceneLabel, folderIdOf, isHttpUrl, toText, toWhatsApp, WA_MAX_URL, whatsAppHref, allSaved, exportJSON, importJSON };
 })());
+const STORAGE_KEYS = { local: ["reel-sahne-zinciri:v1"], session: ["reel-sahne-zinciri:view"] };
+function clearStoredData() {
+  try { STORAGE_KEYS.local.forEach((k) => localStorage.removeItem(k)); } catch {   }
+  try { STORAGE_KEYS.session.forEach((k) => sessionStorage.removeItem(k)); } catch {   }
+}
+function createMemoryStore() {
+  let data = null;
+  return {
+    load: () => data,
+    save: (reel) => { data = reel; return true; },
+    subscribe: () => () => {},
+  };
+}
 const DEFAULT_KEY = "reel-sahne-zinciri:v1";
 function createLocalStore(key = DEFAULT_KEY) {
   const load = () => {
@@ -273,16 +286,15 @@ function createLocalStore(key = DEFAULT_KEY) {
   };
   return { load, save, subscribe };
 }
-const store = createLocalStore();
+clearStoredData();
+const store = createMemoryStore();
 let reel = loadReel();
 const ui = {
   open: null,
   confirmScene: null,
   confirmClip: null,
-  saveFailed: false,
   flash: "",
   flashTimer: null,
-  savedAt: null,
 };
 const app = document.getElementById("app");
 function loadReel() {
@@ -341,9 +353,7 @@ function autosize(ta) {
 function commit(scene) {
   if (scene) scene.saved = false;
   reel.updatedAt = new Date().toISOString();
-  const ok = store.save(reel);
-  ui.saveFailed = !ok;
-  if (ok) ui.savedAt = new Date();
+  store.save(reel);
   refreshMeta();
   if (scene) refreshScene(scene);
 }
@@ -363,16 +373,11 @@ function refreshMeta() {
   const s = document.getElementById("savestate");
   if (s) {
     s.replaceChildren(...saveStateKids());
-    s.className = "savestate" + (ui.saveFailed ? " bad" : ui.flash ? " flash" : "");
-    s.setAttribute("role", ui.saveFailed ? "alert" : "status");
+    s.className = "savestate" + (ui.flash ? " flash" : "");
   }
 }
 function saveStateKids() {
-  if (ui.saveFailed) return [icon("alert", "ic sm"), "Kaydedilemedi"];
-  if (ui.flash) return [icon("check", "ic sm"), h("strong", { text: ui.flash })];
-  if (!ui.savedAt) return [];
-  const hm = ui.savedAt.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
-  return [icon("check", "ic sm"), "Kaydedildi " + hm];
+  return ui.flash ? [icon("check", "ic sm"), h("strong", { text: ui.flash })] : [];
 }
 function refreshScene(scene) {
   const i = reel.scenes.indexOf(scene);
@@ -545,7 +550,6 @@ function toggle(id) {
   ui.confirmClip = null;
   render("node-" + id);
   if (ui.open) scrollToNode(id);
-  saveView();
 }
 function scrollToNode(id) {
   const n = document.getElementById("node-" + id);
@@ -963,7 +967,7 @@ function actions(scene) {
 function saveAndClose(scene) {
   scene.saved = true;
   commit();
-  ui.flash = ui.saveFailed ? "" : "Kaydedildi";
+  ui.flash = "Kaydedildi";
   toggle(scene.id);
   if (ui.flash) {
     clearTimeout(ui.flashTimer);
@@ -1044,27 +1048,10 @@ if (window.visualViewport) {
     }, 350);
   });
 }
-store.subscribe((data) => {
-  const editing = document.activeElement && app.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
-  if (editing) return;
-  try { reel = M.normalizeReel(data); } catch { return; }
-  render();
-});
-const VIEW_KEY = "reel-sahne-zinciri:view";
-function saveView() {
-  try { sessionStorage.setItem(VIEW_KEY, JSON.stringify({ open: ui.open, y: window.scrollY })); } catch {   }
-}
-function loadView() {
-  try { return JSON.parse(sessionStorage.getItem(VIEW_KEY) || "null"); } catch { return null; }
-}
-if ("scrollRestoration" in history) history.scrollRestoration = "manual";
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveView(); });
-window.addEventListener("pagehide", saveView);
-let scrollTimer = null;
-window.addEventListener("scroll", () => { clearTimeout(scrollTimer); scrollTimer = setTimeout(saveView, 250); }, { passive: true });
-const view = loadView();
-if (view && view.open && reel.scenes.some((s) => s.id === view.open)) ui.open = view.open;
+window.__reel = {
+  get: () => JSON.parse(JSON.stringify(reel)),
+  set: (r) => { reel = M.normalizeReel(r); ui.open = null; render(); lookupFolderName(); },
+};
 render();
 lookupFolderName();
-if (view && typeof view.y === "number") window.scrollTo(0, view.y);
 })();
