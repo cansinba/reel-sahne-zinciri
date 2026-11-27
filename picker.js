@@ -124,7 +124,7 @@
     return null;
   }
   var blobs = {};
-  function sized(link) { return String(link).replace(/=s\d+(-[a-z0-9-]+)?$/i, "=s400"); }
+  function sized(link) { return String(link).replace(/=s\d+(-[a-z0-9-]+)?$/i, "=s800"); }
   function thumb(file, img) {
     var f = file && file.thumbnailLink ? file : (known(file && file.id) || file || {});
     var steps = [];
@@ -139,7 +139,7 @@
       });
     }]);
     if (f.thumbnailLink) steps.push(["b", function () { return Promise.resolve(sized(f.thumbnailLink)); }]);
-    if (f.id) steps.push(["c", function () { return Promise.resolve("https://drive.google.com/thumbnail?id=" + encodeURIComponent(f.id) + "&sz=w400"); }]);
+    if (f.id) steps.push(["c", function () { return Promise.resolve("https://drive.google.com/thumbnail?id=" + encodeURIComponent(f.id) + "&sz=w800"); }]);
     img.referrerPolicy = "no-referrer";
     var i = 0;
     var next = function () {
