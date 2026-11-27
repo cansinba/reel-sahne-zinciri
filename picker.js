@@ -73,8 +73,14 @@
       var gp = window.google.picker;
       var view = new gp.DocsView(gp.ViewId.DOCS).setMimeTypes(MIME[kind] || MIME.video);
       if (folderId) view.setParent(folderId);
+      var VM = gp.DocsViewMode || {};
+      if (view.setMode) view.setMode(kind === "audio" ? (VM.LIST || "list") : (VM.GRID || "grid"));
       var R = gp.Response || {}, D = gp.Document || {}, A = gp.Action || {};
-      var picker = new gp.PickerBuilder()
+      var builder = new gp.PickerBuilder();
+      if (builder.setOrigin) builder.setOrigin(window.location.protocol + "//" + window.location.host);
+      if (builder.setLocale) builder.setLocale("tr");
+      if (builder.setSize) builder.setSize(Math.min(window.innerWidth - 16, 1051), Math.min(window.innerHeight - 16, 650));
+      var picker = builder
         .addView(view)
         .enableFeature(gp.Feature.NAV_HIDDEN)
         .setDeveloperKey(cfg.GOOGLE_API_KEY)
