@@ -716,17 +716,40 @@ function voiceBlock(scene) {
 const picker = () => (window.ReelPicker && window.ReelPicker.enabled ? window.ReelPicker : null);
 const FILE_KEYS = ["fileId", "name", "mimeType", "durationSec"];
 const PICK_MSG = { popup_blocked: "Engellendi", denied: "Reddedildi", network: "Bağlanamadı" };
+const SHEET_MSG = { loading: "Yükleniyor", empty: "Klasör boş", failed: "Alınamadı" };
+const FILTER_FROM = 12;
+function clock(sec) {
+  const r = Math.round(sec);
+  return Math.floor(r / 60) + ":" + String(r % 60).padStart(2, "0");
+}
+function thumbBox(kind, file, cls) {
+  const img = h("img", { class: "thumb-img", alt: "", decoding: "async" });
+  const box = h("span", { class: "thumb " + (cls || "") },
+    h("span", { class: "thumb-ph", "aria-hidden": "true" }, icon(kind === "audio" ? "mic" : "film")), img,
+    file && file.durationSec ? h("span", { class: "thumb-dur", text: clock(file.durationSec) }) : null);
+  return { box, img };
+}
 function pickRow(scene, kind, base) {
-  if (!picker()) return null;
+  const P = picker();
+  if (!P) return null;
   const t = kind === "audio" ? scene.voice : primary(scene);
   const chosen = !!(t && t.fileId && t.name);
   const btn = h("button", {
     id: base + "-pick", class: "btn ghost small pickbtn", type: "button", "data-pick": "",
     disabled: !M.folderIdOf(reel.driveFolder), onClick: () => runPick(scene, kind, base),
   }, icon("folder", "ic sm"), chosen ? "Değiştir" : "Klasörden seç");
-  return h("div", { class: "pickrow", id: base + "-pickrow" },
-    chosen ? h("div", { class: "chosen", id: base + "-chosen" },
-      icon(kind === "audio" ? "mic" : "film", "ic sm"), h("span", { class: "chosen-name", text: t.name }), btn) : btn,
+  let card = btn;
+  if (chosen) {
+    const th = kind === "audio" ? null : thumbBox(kind, null, "small");
+    if (th) P.thumb({ id: t.fileId }, th.img);
+    card = h("div", { class: "chosen", id: base + "-chosen" },
+      th ? th.box : icon("mic", "ic sm"),
+      h("span", { class: "chosen-text" },
+        h("span", { class: "chosen-name", text: t.name }),
+        t.durationSec ? h("span", { class: "chosen-dur", text: clock(t.durationSec) }) : null),
+      btn);
+  }
+  return h("div", { class: "pickrow", id: base + "-pickrow" }, card,
     h("span", { class: "pickmsg", id: base + "-pickmsg", role: "status" }));
 }
 function dropFileInfo(t, base) {
@@ -740,18 +763,29 @@ function refreshPickButtons() {
   const ok = !!M.folderIdOf(reel.driveFolder);
   document.querySelectorAll("[data-pick]").forEach((b) => { b.disabled = !ok; });
 }
+function usedBy(fileId, exceptSceneId, kind) {
+  const out = [];
+  reel.scenes.forEach((s, i) => {
+    if (s.id === exceptSceneId) return;
+    const t = kind === "audio" ? s.voice : s.clips[0];
+    if (t && t.fileId === fileId) out.push(M.sceneLabel(i));
+  });
+  return out;
+}
 async function runPick(scene, kind, base) {
   const P = picker();
   if (!P) return;
   const msg = () => document.getElementById(base + "-pickmsg");
   if (msg()) msg().textContent = "";
-  let f;
+  let ok;
   try {
-    f = await P.pick({ folderId: M.folderIdOf(reel.driveFolder), kind });
+    ok = await P.authorize();
   } catch (e) {
     if (msg()) msg().textContent = PICK_MSG[e && e.code] || PICK_MSG.network;
     return;
   }
+  if (!ok) return;
+  const f = await openSheet(scene, kind, base);
   if (!f || !f.id) return;
   const t = kind === "audio" ? scene.voice : ensurePrimary(scene);
   if (kind === "audio") t.state = "link";
@@ -760,6 +794,104 @@ async function runPick(scene, kind, base) {
   if (f.durationSec > 0) t.durationSec = f.durationSec;
   commit(scene);
   render(base + "-pick");
+}
+function openSheet(scene, kind, base) {
+  const P = picker();
+  const folderId = M.folderIdOf(reel.driveFolder);
+  const target = kind === "audio" ? scene.voice : primary(scene);
+  return new Promise((resolve) => {
+    let done = false;
+    let observer = null;
+    const finish = (file) => {
+      if (done) return;
+      done = true;
+      if (observer) observer.disconnect();
+      document.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+      document.body.classList.remove("sheet-open");
+      const keep = [];
+      reel.scenes.forEach((s) => { if (s.clips[0] && s.clips[0].fileId) keep.push(s.clips[0].fileId); });
+      if (file) keep.push(file.id);
+      P.release(keep);
+      resolve(file);
+      const back = document.getElementById(base + "-pick");
+      if (back && !file) back.focus();
+    };
+    const status = h("p", { class: "sheet-msg", id: "sheet-msg", role: "status" });
+    const filterWrap = h("div", { class: "sheet-filter" });
+    const list = h("ul", { class: kind === "audio" ? "frows" : "tiles", id: "sheet-list", "aria-label": "Dosyalar" });
+    const closeBtn = h("button", { id: "sheet-close", class: "iconbtn", type: "button", "aria-label": "Kapat", onClick: () => finish(null) }, icon("close"));
+    const sheet = h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "sheet-title" },
+      h("div", { class: "sheet-head" }, h("h2", { id: "sheet-title", class: "h2", text: "Klasörden seç" }), closeBtn),
+      h("div", { class: "sheet-body" }, status, filterWrap, list));
+    const backdrop = h("div", { class: "sheet-backdrop", id: "sheet", onClick: (e) => { if (e.target === backdrop) finish(null); } }, sheet);
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(null); return; }
+      if (e.key !== "Tab") return;
+      const f = [...sheet.querySelectorAll("button, input, [tabindex='0']")].filter((x) => !x.disabled && x.offsetParent !== null);
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      else if (!sheet.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    let files = [];
+    let query = "";
+    const setStatus = (key) => { status.textContent = key ? SHEET_MSG[key] : ""; status.className = "sheet-msg" + (key === "failed" ? " bad" : ""); };
+    const show = () => {
+      if (observer) observer.disconnect();
+      observer = "IntersectionObserver" in window && kind !== "audio"
+        ? new IntersectionObserver((entries) => entries.forEach((en) => {
+            if (!en.isIntersecting) return;
+            observer.unobserve(en.target);
+            const f = files.find((x) => x.id === en.target.dataset.fileId);
+            if (f) P.thumb(f, en.target.querySelector(".thumb-img"));
+          }), { root: sheet.querySelector(".sheet-body"), rootMargin: "200px" })
+        : null;
+      const q = query.trim().toLocaleLowerCase("tr-TR");
+      const rows = files.filter((f) => !q || f.name.toLocaleLowerCase("tr-TR").includes(q));
+      list.replaceChildren(...rows.map((f) => {
+        const used = usedBy(f.id, scene.id, kind);
+        const here = !!(target && target.fileId === f.id);
+        const th = thumbBox(kind, f);
+        const tags = used.length ? h("span", { class: "tile-tags" }, used.map((l) => h("span", { class: "tile-tag", text: l }))) : null;
+        const btn = h("button", {
+          class: (kind === "audio" ? "frow" : "tile") + (here ? " here" : ""), type: "button", id: "file-" + f.id, "data-file-id": f.id,
+          "aria-current": here ? "true" : null, onClick: () => finish(f),
+        }, th.box, h("span", { class: "tile-text" }, h("span", { class: "tile-name", text: f.name }),
+          kind === "audio" && f.durationSec ? h("span", { class: "tile-dur", text: clock(f.durationSec) }) : null, tags));
+        if (observer) observer.observe(btn);
+        else if (kind !== "audio") P.thumb(f, th.img);
+        return h("li", {}, btn);
+      }));
+    };
+    const fill = (list0) => {
+      files = list0;
+      if (files.length > FILTER_FROM && !filterWrap.firstChild) {
+        filterWrap.append(h("label", { for: "sheet-filter", class: "sr", text: "Ara" }),
+          h("input", { id: "sheet-filter", class: "inp", type: "search", autocomplete: "off", enterkeyhint: "search",
+            onInput: (e) => { query = e.target.value; show(); } }));
+      }
+      show();
+    };
+    document.body.append(backdrop);
+    document.body.classList.add("sheet-open");
+    closeBtn.focus();
+    const cachedFiles = P.cached(folderId, kind);
+    if (cachedFiles) fill(cachedFiles); else setStatus("loading");
+    sheet.setAttribute("aria-busy", "true");
+    P.list(folderId, kind).then((fresh) => {
+      if (done) return;
+      sheet.setAttribute("aria-busy", "false");
+      fill(fresh);
+      setStatus(fresh.length ? "" : "empty");
+    }, () => {
+      if (done) return;
+      sheet.setAttribute("aria-busy", "false");
+      if (!cachedFiles) setStatus("failed");
+    });
+  });
 }
 function actions(scene) {
   return h("div", { class: "actions" },

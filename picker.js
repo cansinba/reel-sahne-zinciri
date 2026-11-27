@@ -2,44 +2,39 @@
 (function () {
   "use strict";
   var cfg = window.REEL_CONFIG || {};
-  var SCOPE = "https://www.googleapis.com/auth/drive.file";
-  var API_JS = "https://apis.google.com/js/api.js";
+  var SCOPE = "https://www.googleapis.com/auth/drive.readonly";
   var GIS_JS = "https://accounts.google.com/gsi/client";
+  var FILES = "https://www.googleapis.com/drive/v3/files";
   var LOAD_TIMEOUT = 15000;
-  var MIME = {
-    video: "video/mp4,video/quicktime,video/x-m4v,video/webm,video/x-matroska,video/x-msvideo,video/3gpp,video/mpeg",
-    audio: "audio/mpeg,audio/mp4,audio/x-m4a,audio/m4a,audio/aac,audio/wav,audio/x-wav,audio/ogg,audio/webm,audio/flac,audio/amr,audio/3gpp",
-  };
-  var configured = !!(cfg.GOOGLE_CLIENT_ID && cfg.GOOGLE_API_KEY && cfg.GOOGLE_PROJECT_NUMBER);
+  var FIELDS = "nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,hasThumbnail,videoMediaMetadata(durationMillis,width,height))";
+  var EXT = { video: /\.(mp4|mov|m4v|webm|mkv|avi|3gp|mts)$/i, audio: /\.(m4a|mp3|wav|aac|ogg|oga|flac|amr|opus|caf)$/i };
+  var configured = !!cfg.GOOGLE_CLIENT_ID;
   var ua = navigator.userAgent || "";
   var inApp = /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|Snapchat|TikTok|musical_ly|BytedanceWebview|Twitter|LinkedInApp|Pinterest|MicroMessenger|; wv\)/i.test(ua);
   function fail(code) { var e = new Error(code); e.code = code; return e; }
   var loading = null;
-  function loadScript(src) {
-    return new Promise(function (resolve, reject) {
-      var s = document.createElement("script");
-      var timer = setTimeout(function () { reject(fail("network")); }, LOAD_TIMEOUT);
-      s.src = src; s.async = true;
-      s.onload = function () { clearTimeout(timer); resolve(); };
-      s.onerror = function () { clearTimeout(timer); reject(fail("network")); };
-      document.head.appendChild(s);
-    });
-  }
   function ready() {
+    if (window.google && window.google.accounts && window.google.accounts.oauth2) return Promise.resolve();
     if (!loading) {
-      loading = Promise.all([loadScript(API_JS), loadScript(GIS_JS)]).then(function () {
-        return new Promise(function (resolve, reject) {
-          var timer = setTimeout(function () { reject(fail("network")); }, LOAD_TIMEOUT);
-          window.gapi.load("picker", { callback: function () { clearTimeout(timer); resolve(); }, onerror: function () { clearTimeout(timer); reject(fail("network")); } });
-        });
+      loading = new Promise(function (resolve, reject) {
+        var s = document.createElement("script");
+        var timer = setTimeout(function () { reject(fail("network")); }, LOAD_TIMEOUT);
+        s.src = GIS_JS; s.async = true;
+        s.onload = function () { clearTimeout(timer); resolve(); };
+        s.onerror = function () { clearTimeout(timer); reject(fail("network")); };
+        document.head.appendChild(s);
       });
       loading.catch(function () { loading = null; });
     }
     return loading;
   }
   var tokenClient = null, token = null, tokenExp = 0, pending = null;
-  function getToken() {
-    if (token && Date.now() < tokenExp - 60000) return Promise.resolve(token);
+  function granted(r) {
+    var o = window.google.accounts.oauth2;
+    if (o.hasGrantedAllScopes) { try { return o.hasGrantedAllScopes(r, SCOPE); } catch (e) {   } }
+    return String(r.scope || "").split(" ").indexOf(SCOPE) >= 0;
+  }
+  function requestToken() {
     return new Promise(function (resolve, reject) {
       pending = { resolve: resolve, reject: reject };
       if (!tokenClient) {
@@ -49,11 +44,12 @@
           callback: function (r) {
             var p = pending; pending = null;
             if (!p) return;
-            if (r && r.access_token) {
+            if (r && r.access_token && granted(r)) {
               token = r.access_token;
               tokenExp = Date.now() + (Number(r.expires_in) || 3600) * 1000;
-              p.resolve(token);
-            } else p.reject(fail(r && r.error === "access_denied" ? "denied" : "network"));
+              p.resolve(true);
+            } else if (r && r.access_token) p.reject(fail("denied"));
+            else p.reject(fail(r && r.error === "access_denied" ? "denied" : "network"));
           },
           error_callback: function (err) {
             var p = pending; pending = null;
@@ -68,56 +64,100 @@
       tokenClient.requestAccessToken({ prompt: "" });
     });
   }
-  function openPicker(accessToken, folderId, kind) {
-    return new Promise(function (resolve) {
-      var gp = window.google.picker;
-      var view = new gp.DocsView(gp.ViewId.DOCS).setMimeTypes(MIME[kind] || MIME.video);
-      if (folderId) view.setParent(folderId);
-      var VM = gp.DocsViewMode || {};
-      if (view.setMode) view.setMode(kind === "audio" ? (VM.LIST || "list") : (VM.GRID || "grid"));
-      var R = gp.Response || {}, D = gp.Document || {}, A = gp.Action || {};
-      var builder = new gp.PickerBuilder();
-      if (builder.setOrigin) builder.setOrigin(window.location.protocol + "//" + window.location.host);
-      if (builder.setLocale) builder.setLocale("tr");
-      if (builder.setSize) builder.setSize(Math.min(window.innerWidth - 16, 1051), Math.min(window.innerHeight - 16, 650));
-      var picker = builder
-        .addView(view)
-        .enableFeature(gp.Feature.NAV_HIDDEN)
-        .setDeveloperKey(cfg.GOOGLE_API_KEY)
-        .setAppId(String(cfg.GOOGLE_PROJECT_NUMBER))
-        .setOAuthToken(accessToken)
-        .setCallback(function (data) {
-          var action = data[R.ACTION || "action"];
-          if (action === (A.PICKED || "picked")) {
-            var doc = (data[R.DOCUMENTS || "docs"] || [])[0] || {};
-            resolve({ id: doc[D.ID || "id"], name: doc[D.NAME || "name"], mimeType: doc[D.MIME_TYPE || "mimeType"], url: doc[D.URL || "url"] });
-          } else if (action === (A.CANCEL || "cancel")) resolve(null);
-        })
-        .build();
-      picker.setVisible(true);
-    });
+  function authorize() {
+    if (token && Date.now() < tokenExp - 60000) return Promise.resolve(true);
+    return ready().then(requestToken);
   }
-  function details(accessToken, f) {
-    var url = "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(f.id) +
-      "?supportsAllDrives=true&fields=" + encodeURIComponent("id,name,mimeType,webViewLink,videoMediaMetadata(durationMillis)");
-    return fetch(url, { headers: { Authorization: "Bearer " + accessToken } }).then(function (res) {
-      if (res.status === 401) { token = null; tokenExp = 0; }
-      return res.ok ? res.json() : null;
-    }).catch(function () { return null; }).then(function (meta) {
-      var out = { id: f.id, name: (meta && meta.name) || f.name || "", mimeType: (meta && meta.mimeType) || f.mimeType || "",
-        url: (meta && meta.webViewLink) || "https://drive.google.com/file/d/" + encodeURIComponent(f.id) + "/view" };
-      var ms = meta && meta.videoMediaMetadata && Number(meta.videoMediaMetadata.durationMillis);
-      if (ms > 0) out.durationSec = Math.round(ms / 100) / 10;
-      return out;
-    });
+  var cache = {};
+  function matches(f, kind) {
+    var t = String(f.mimeType || "");
+    if (t.indexOf(kind + "/") === 0) return true;
+    return t === "application/octet-stream" && EXT[kind].test(f.name || "");
   }
-  function pick(opts) {
-    return ready()
-      .then(getToken)
-      .then(function (t) {
-        if (!t) return null;
-        return openPicker(t, opts.folderId, opts.kind).then(function (f) { return f && f.id ? details(t, f) : null; });
+  function toFile(f) {
+    var out = { id: f.id, name: f.name || "", mimeType: f.mimeType || "", hasThumbnail: !!f.hasThumbnail,
+      url: f.webViewLink || "https://drive.google.com/file/d/" + encodeURIComponent(f.id) + "/view" };
+    if (f.thumbnailLink) out.thumbnailLink = f.thumbnailLink;
+    var ms = f.videoMediaMetadata && Number(f.videoMediaMetadata.durationMillis);
+    if (ms > 0) out.durationSec = Math.round(ms / 100) / 10;
+    return out;
+  }
+  function query(folderId, kind) {
+    return "'" + String(folderId).replace(/'/g, "") + "' in parents and trashed=false and (mimeType contains '" + kind +
+      "/' or mimeType = 'application/octet-stream')";
+  }
+  function fetchPage(folderId, kind, pageToken) {
+    var p = new URLSearchParams({ q: query(folderId, kind), fields: FIELDS, orderBy: "name_natural", pageSize: "100",
+      supportsAllDrives: "true", includeItemsFromAllDrives: "true" });
+    if (pageToken) p.set("pageToken", pageToken);
+    return fetch(FILES + "?" + p.toString(), { headers: { Authorization: "Bearer " + token } })
+      .catch(function () { throw fail("network"); })
+      .then(function (res) {
+        if (res.status === 401) { token = null; tokenExp = 0; throw fail("auth"); }
+        if (res.status === 403 || res.status === 404) throw fail("folder");
+        if (!res.ok) throw fail("network");
+        return res.json();
       });
   }
-  window.ReelPicker = { enabled: configured && !inApp, configured: configured, inApp: inApp, pick: pick };
+  function listOnce(folderId, kind) {
+    var files = [];
+    var step = function (pageToken, n) {
+      return fetchPage(folderId, kind, pageToken).then(function (body) {
+        (body.files || []).forEach(function (f) { if (matches(f, kind)) files.push(toFile(f)); });
+        if (body.nextPageToken && n < 50) return step(body.nextPageToken, n + 1);
+        return files;
+      });
+    };
+    return step("", 0);
+  }
+  function list(folderId, kind) {
+    var key = folderId + "|" + kind;
+    var run = function () { return listOnce(folderId, kind).then(function (files) { cache[key] = files; return files; }); };
+    return run().catch(function (e) {
+      if (e.code !== "auth") throw e;
+      return requestToken().then(function (ok) { if (!ok) throw fail("denied"); return run(); });
+    });
+  }
+  function cached(folderId, kind) { return cache[folderId + "|" + kind] || null; }
+  function known(id) {
+    for (var k in cache) for (var i = 0; i < cache[k].length; i++) if (cache[k][i].id === id) return cache[k][i];
+    return null;
+  }
+  var blobs = {};
+  function sized(link) { return String(link).replace(/=s\d+(-[a-z0-9-]+)?$/i, "=s400"); }
+  function thumb(file, img) {
+    var f = file && file.thumbnailLink ? file : (known(file && file.id) || file || {});
+    var steps = [];
+    if (blobs[f.id]) steps.push(["a", function () { return Promise.resolve(blobs[f.id]); }]);
+    else if (f.thumbnailLink && token) steps.push(["a", function () {
+      return fetch(sized(f.thumbnailLink), { headers: { Authorization: "Bearer " + token } }).then(function (res) {
+        if (!res.ok) throw new Error("http");
+        return res.blob();
+      }).then(function (b) {
+        if (!/^image\//.test(b.type)) throw new Error("type");
+        return (blobs[f.id] = URL.createObjectURL(b));
+      });
+    }]);
+    if (f.thumbnailLink) steps.push(["b", function () { return Promise.resolve(sized(f.thumbnailLink)); }]);
+    if (f.id) steps.push(["c", function () { return Promise.resolve("https://drive.google.com/thumbnail?id=" + encodeURIComponent(f.id) + "&sz=w400"); }]);
+    img.referrerPolicy = "no-referrer";
+    var i = 0;
+    var next = function () {
+      if (i >= steps.length) { img.dataset.thumb = "none"; img.removeAttribute("src"); return; }
+      var s = steps[i++];
+      s[1]().then(function (src) {
+        img.onload = function () { if (img.naturalWidth > 1) { img.dataset.thumb = s[0]; img.classList.add("on"); } else next(); };
+        img.onerror = function () { next(); };
+        img.src = src;
+      }, next);
+    };
+    next();
+  }
+  function release(keepIds) {
+    var keep = {};
+    (keepIds || []).forEach(function (id) { keep[id] = true; });
+    Object.keys(blobs).forEach(function (id) { if (!keep[id]) { URL.revokeObjectURL(blobs[id]); delete blobs[id]; } });
+  }
+  window.ReelPicker = { enabled: configured && !inApp, configured: configured, inApp: inApp,
+    authorize: authorize, list: list, cached: cached, thumb: thumb, release: release, known: known };
 })();
