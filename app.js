@@ -99,7 +99,11 @@ function clipInfo(c) {
   }
   const a = parseTime(c.start);
   const b = parseTime(c.end);
-  if (a == null && b == null) return { sec: null, ok: false, empty: true, err: "aralık yazılmadı", hasUrl };
+  if (a == null && b == null) {
+    const d = Number(c.durationSec);
+    if (isFinite(d) && d > 0) return { sec: d, ok: true, fromFile: true, hasUrl };
+    return { sec: null, ok: false, empty: true, err: "aralık yazılmadı", hasUrl };
+  }
   if (a == null || b == null) return { sec: null, ok: false, err: "aralığın bir ucu eksik", hasUrl };
   if (isNaN(a) || isNaN(b)) return { sec: null, ok: false, err: "0:12 ya da 12 gibi yaz", hasUrl };
   if (b <= a) return { sec: null, ok: false, err: "bitiş başlangıçtan önce", hasUrl };
@@ -176,7 +180,7 @@ function toText(reel) {
     const v = s.clips[0];
     if (v) {
       const ci = clipInfo(v);
-      const range = v.whole ? "tamamı" : ci.ok ? v.start.trim() + "–" + v.end.trim() : ci.empty ? "aralık yok" : "aralık hatalı (" + ci.err + ")";
+      const range = v.whole || ci.fromFile ? "tamamı" : ci.ok ? v.start.trim() + "–" + v.end.trim() : ci.empty ? "aralık yok" : "aralık hatalı (" + ci.err + ")";
       lines.push("Ham video: " + (v.url.trim() || "(link yok)") + " — " + range);
     } else lines.push("Ham video: –");
     const dur = computedDuration(s).sec;
@@ -213,13 +217,13 @@ function toWhatsApp(reel) {
     s.clips.forEach((c, k) => {
       const url = str(c.url).trim();
       const ci = clipInfo(c);
-      const range = c.whole ? "tamamı" : ci.ok ? c.start.trim() + "–" + c.end.trim() : "";
+      const range = c.whole ? "tamamı" : ci.ok && !ci.fromFile ? c.start.trim() + "–" + c.end.trim() : "";
       if (!url && !range) return;
       out.push((k ? k + 1 + ". video" : "Ham video") + (range ? " (" + range + ")" : "") + ":" + (c.name ? " " + str(c.name).trim() : ""));
       if (url) out.push(url);
     });
     para("Açıklama", s.description);
-    para("Söylenecekler", s.says);
+    if (s.voice.state === "none") para("Söylenecekler", s.says);
     para("Atlanmaması gerekenler", s.mustKeep);
     if (s.voice.state === "none") out.push("Ses kaydı yok");
     else if (s.voice.state === "link" && s.voice.url.trim()) out.push("Ses kaydı:" + (s.voice.name ? " " + str(s.voice.name).trim() : ""), s.voice.url.trim());
@@ -386,7 +390,8 @@ function render(focusId) {
   const keepId = focusId || (active && active.id) || null;
   const sel = active && "selectionStart" in active && active.id === keepId && !focusId
     ? [active.selectionStart, active.selectionEnd] : null;
-  app.replaceChildren(header(), chain(), footer());
+  ui.step1 = !stepDone();
+  app.replaceChildren(header(), ui.step1 ? "" : chain(), ui.step1 ? "" : footer());
   reel.scenes.forEach((sc) => { const rh = document.querySelector(`[data-range="${sc.id}"]`); if (rh) setRangeState(rh, primary(sc), "v0-" + sc.id); });
   app.querySelectorAll("textarea").forEach(autosize);
   refreshMeta();
@@ -398,6 +403,36 @@ function render(focusId) {
     }
   }
 }
+function stepDone() {
+  return reel.scenes.length > 0 || !!(reel.title.trim() && M.folderIdOf(reel.driveFolder));
+}
+function maybeAdvance() {
+  if (ui.step1 && stepDone()) render();
+}
+function folderNameText() {
+  const id = M.folderIdOf(reel.driveFolder);
+  return id && reel.driveFolderNameId === id ? str(reel.driveFolderName) : "";
+}
+const str = (x) => (typeof x === "string" ? x : "");
+let folderTimer = null;
+function lookupFolderName() {
+  clearTimeout(folderTimer);
+  const P = window.ReelPicker && window.ReelPicker.enabled ? window.ReelPicker : null;
+  const id = M.folderIdOf(reel.driveFolder);
+  const el = document.getElementById("reel-folder-name");
+  if (el) el.textContent = folderNameText();
+  if (!P || !P.folderName || !id || reel.driveFolderNameId === id) return;
+  folderTimer = setTimeout(() => {
+    P.folderName(id).then((name) => {
+      if (!name || M.folderIdOf(reel.driveFolder) !== id) return;
+      reel.driveFolderName = name;
+      reel.driveFolderNameId = id;
+      commit();
+      const e = document.getElementById("reel-folder-name");
+      if (e) e.textContent = name;
+    }, () => {});
+  }, 400);
+}
 function header() {
   return h("header", { class: "top" },
     h("div", { class: "titlebar" },
@@ -406,15 +441,15 @@ function header() {
         h("input", {
           id: "reel-title", class: "title", type: "text", value: reel.title,
           autocomplete: "off", enterkeyhint: "done",
-          onInput: (e) => { reel.title = e.target.value; commit(); },
+          onInput: (e) => { reel.title = e.target.value; commit(); maybeAdvance(); },
         })),
       h("div", { class: "foldercell" },
-        h("label", { for: "reel-folder", class: "eyebrow" }, icon("folder", "ic sm"), h("span", { lang: "en", text: "Drive" }), " klasörü"),
+        h("label", { for: "reel-folder", class: "eyebrow" }, icon("folder", "ic sm"), h("span", { lang: "en", text: "Drive" }), " klasörü linki:"),
         linkField({
-          id: "reel-folder", value: reel.driveFolder,
-          outKey: "folder", outLabel: "Drive klasörünü aç",
-          onValue: (v) => { reel.driveFolder = v; commit(); refreshPickButtons(); },
-        }))),
+          id: "reel-folder", value: reel.driveFolder, noOut: true,
+          onValue: (v) => { reel.driveFolder = v; commit(); refreshPickButtons(); lookupFolderName(); maybeAdvance(); },
+        }),
+        h("span", { class: "foldername", id: "reel-folder-name", text: folderNameText() }))),
     h("p", { class: "meta" },
       h("span", { id: "totals", class: "totals", "aria-live": "polite" }),
       h("span", { id: "savestate", class: "savestate", role: "status" })),
@@ -537,6 +572,7 @@ function field(scene, key, label, opts = {}) {
     h("label", { for: id, class: "lbl", text: label }),
     control);
 }
+const SAYS_LABEL = "Oluşturacağın metin için notlar yazmak ister misin? Ne anlatacaksın bu sahnede?";
 function detail(scene, i) {
   return h("section", {
     id: "detail-" + scene.id, class: "detail", "aria-label": M.sceneLabel(i) + " ayrıntıları",
@@ -547,7 +583,7 @@ function detail(scene, i) {
     field(scene, "name", "Sahne adı"),
     videoBlock(scene),
     field(scene, "description", "Açıklama", { multiline: true }),
-    field(scene, "says", "Söylenecekler", { multiline: true, cls: "voiceText" }),
+    scene.voice.state === "none" ? field(scene, "says", SAYS_LABEL, { multiline: true, cls: "voiceText" }) : null,
     field(scene, "mustKeep", "Atlanmaması gerekenler", { multiline: true, rows: 2 }),
     voiceBlock(scene),
     actions(scene, i),
@@ -572,6 +608,7 @@ function videoBlock(scene) {
       linkField({
         id: base + "-url", value: c.url, outKey: "video-" + scene.id, outLabel: "Ham video linkini aç",
         onValue: (v) => edit((cl) => { cl.url = v; dropFileInfo(cl, base); }),
+        extra: h("button", { id: base + "-clear", class: "iconbtn", type: "button", "aria-label": "Ham videoyu sil", onClick: () => clearVideo(scene, base) }, icon("trash")),
       }),
       h("label", { class: "check" },
         h("input", {
@@ -585,6 +622,15 @@ function videoBlock(scene) {
         timeInput(base + "-end", "Bitiş", c.end, (v) => edit((cl) => { cl.end = v; }))),
       c.whole ? null : setRangeState(h("span", { class: "sr", id: base + "-rangehint", "data-range": scene.id, "aria-live": "polite" }), c, base)),
     scene.clips.slice(1).map((x, k) => extraClip(scene, x, k + 2)));
+}
+function clearVideo(scene, base) {
+  const c = primary(scene);
+  if (!c) return;
+  const had = !!(c.url.trim() || c.fileId || c.start.trim() || c.end.trim() || c.whole);
+  ["fileId", "name", "mimeType", "durationSec"].forEach((k) => { delete c[k]; });
+  Object.assign(c, { url: "", start: "", end: "", whole: false });
+  if (had) commit(scene);
+  render(base + "-url");
 }
 function extraClip(scene, c, n) {
   const base = "x-" + c.id;
@@ -650,7 +696,7 @@ function linkField(opts) {
   };
   check(opts.value || "");
   return h("div", { class: "linkfield" },
-    h("div", { class: "row tight" }, input, outLink(opts.value, opts.outKey, opts.outLabel)),
+    h("div", { class: "row tight" }, input, opts.noOut ? null : outLink(opts.value, opts.outKey, opts.outLabel), opts.extra || null),
     sr);
 }
 function setRangeState(srEl, c, base) {
@@ -785,6 +831,7 @@ async function runPick(scene, kind, base) {
     return;
   }
   if (!ok) return;
+  lookupFolderName();
   const f = await openSheet(scene, kind, base);
   if (!f || !f.id) return;
   const t = kind === "audio" ? scene.voice : ensurePrimary(scene);
@@ -1003,5 +1050,6 @@ window.addEventListener("scroll", () => { clearTimeout(scrollTimer); scrollTimer
 const view = loadView();
 if (view && view.open && reel.scenes.some((s) => s.id === view.open)) ui.open = view.open;
 render();
+lookupFolderName();
 if (view && typeof view.y === "number") window.scrollTo(0, view.y);
 })();

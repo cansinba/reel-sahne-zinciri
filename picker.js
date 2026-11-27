@@ -158,6 +158,20 @@
     (keepIds || []).forEach(function (id) { keep[id] = true; });
     Object.keys(blobs).forEach(function (id) { if (!keep[id]) { URL.revokeObjectURL(blobs[id]); delete blobs[id]; } });
   }
+  function folderName(folderId) {
+    var p = "?supportsAllDrives=true&fields=name";
+    var tries = [];
+    if (token && Date.now() < tokenExp - 60000) tries.push({ url: FILES + "/" + encodeURIComponent(folderId) + p, headers: { Authorization: "Bearer " + token } });
+    if (cfg.GOOGLE_API_KEY) tries.push({ url: FILES + "/" + encodeURIComponent(folderId) + p + "&key=" + encodeURIComponent(cfg.GOOGLE_API_KEY), headers: {} });
+    var i = 0;
+    var next = function () {
+      if (i >= tries.length) return Promise.resolve(null);
+      var t = tries[i++];
+      return fetch(t.url, { headers: t.headers }).then(function (res) { return res.ok ? res.json() : null; }, function () { return null; })
+        .then(function (body) { return body && body.name ? body.name : next(); });
+    };
+    return next();
+  }
   window.ReelPicker = { enabled: configured && !inApp, configured: configured, inApp: inApp,
-    authorize: authorize, list: list, cached: cached, thumb: thumb, release: release, known: known };
+    authorize: authorize, list: list, folderName: folderName, cached: cached, thumb: thumb, release: release, known: known };
 })();

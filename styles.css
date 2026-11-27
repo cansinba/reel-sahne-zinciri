@@ -138,6 +138,8 @@ button:disabled { cursor: default; opacity: .38; }
 .savestate { display: inline-flex; align-items: center; gap: var(--sp-1); }
 .savestate.flash { color: var(--color-ok); }
 .savestate.bad { color: var(--color-warn); font-weight: 700; }
+.foldername { display: block; margin-top: var(--sp-1); font-weight: 700; font-size: var(--fs-sm); color: var(--color-ink); overflow-wrap: anywhere; }
+.foldername:empty { display: none; }
 .titlebar { display: grid; gap: var(--sp-3); }
 .titlecell, .foldercell { min-width: 0; }
 .foldercell .eyebrow { display: inline-flex; align-items: center; gap: var(--sp-1); }
