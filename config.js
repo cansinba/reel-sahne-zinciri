@@ -1,0 +1,5 @@
+window.REEL_CONFIG = {
+  GOOGLE_CLIENT_ID: "",
+  GOOGLE_API_KEY: "",
+  GOOGLE_PROJECT_NUMBER: "",
+};
