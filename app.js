@@ -583,9 +583,9 @@ function detail(scene, i) {
     field(scene, "name", "Sahne adı"),
     videoBlock(scene),
     field(scene, "description", "Açıklama", { multiline: true }),
-    scene.voice.state === "none" ? field(scene, "says", SAYS_LABEL, { multiline: true, cls: "voiceText" }) : null,
     field(scene, "mustKeep", "Atlanmaması gerekenler", { multiline: true, rows: 2 }),
     voiceBlock(scene),
+    scene.voice.state === "none" ? field(scene, "says", SAYS_LABEL, { multiline: true, cls: "voiceText" }) : null,
     actions(scene, i),
   );
 }
@@ -603,13 +603,14 @@ function videoBlock(scene) {
   return h("div", { class: "group", role: "group", "aria-labelledby": base + "-glbl" },
     h("span", { class: "lbl group-lbl", id: base + "-glbl" }, icon("film", "ic sm"), "Ham video"),
     h("div", { class: "clip" },
-      pickRow(scene, "video", base),
-      h("label", { for: base + "-url", class: "sr", text: "Ham videonun Drive linki" }),
-      linkField({
-        id: base + "-url", value: c.url, outKey: "video-" + scene.id, outLabel: "Ham video linkini aç",
-        onValue: (v) => edit((cl) => { cl.url = v; dropFileInfo(cl, base); }),
-        extra: h("button", { id: base + "-clear", class: "iconbtn", type: "button", "aria-label": "Ham videoyu sil", onClick: () => clearVideo(scene, base) }, icon("trash")),
-      }),
+      pickRow(scene, "video", base, () => [outLink(c.url, "video-" + scene.id, "Ham video linkini aç"), videoTrash(scene, base)]),
+      isChosenWeb(c) ? null : [
+        h("label", { for: base + "-url", class: "sr", text: "Ham videonun Drive linki" }),
+        linkField({
+          id: base + "-url", value: c.url, outKey: "video-" + scene.id, outLabel: "Ham video linkini aç",
+          onValue: (v) => edit((cl) => { cl.url = v; dropFileInfo(cl, base); }),
+          extra: videoTrash(scene, base),
+        })],
       h("label", { class: "check" },
         h("input", {
           id: base + "-whole", type: "checkbox", checked: c.whole,
@@ -622,6 +623,12 @@ function videoBlock(scene) {
         timeInput(base + "-end", "Bitiş", c.end, (v) => edit((cl) => { cl.end = v; }))),
       c.whole ? null : setRangeState(h("span", { class: "sr", id: base + "-rangehint", "data-range": scene.id, "aria-live": "polite" }), c, base)),
     scene.clips.slice(1).map((x, k) => extraClip(scene, x, k + 2)));
+}
+function videoTrash(scene, base) {
+  return h("button", { id: base + "-clear", class: "iconbtn", type: "button", "aria-label": "Ham videoyu sil", onClick: () => clearVideo(scene, base) }, icon("trash"));
+}
+function isChosenWeb(t) {
+  return !!(picker() && t && t.fileId && t.name);
 }
 function clearVideo(scene, base) {
   const c = primary(scene);
@@ -752,12 +759,20 @@ function voiceBlock(scene) {
         h("input", { type: "radio", name, id: name + "-none", checked: scene.voice.state === "none", onChange: set("none") }),
         h("span", { text: "Bu sahnede ses kaydı yok" }))),
     scene.voice.state === "link" ? h("div", { class: "linkbox" },
-      pickRow(scene, "audio", "v-" + scene.id),
-      h("label", { for: "v-" + scene.id + "-url", class: "sr", text: "Ses kaydının Drive linki" }),
-      linkField({
-        id: "v-" + scene.id + "-url", value: scene.voice.url, outKey: "voice-" + scene.id, outLabel: "Ses kaydı linkini aç",
-        onValue: (v) => { scene.voice.url = v; dropFileInfo(scene.voice, "v-" + scene.id); commit(scene); },
-      })) : null);
+      pickRow(scene, "audio", "v-" + scene.id, () => [outLink(scene.voice.url, "voice-" + scene.id, "Ses kaydı linkini aç"),
+        h("button", { id: "v-" + scene.id + "-clear", class: "iconbtn", type: "button", "aria-label": "Ses kaydını sil", onClick: () => clearVoice(scene) }, icon("trash"))]),
+      isChosenWeb(scene.voice) ? null : [
+        h("label", { for: "v-" + scene.id + "-url", class: "sr", text: "Ses kaydının Drive linki" }),
+        linkField({
+          id: "v-" + scene.id + "-url", value: scene.voice.url, outKey: "voice-" + scene.id, outLabel: "Ses kaydı linkini aç",
+          onValue: (v) => { scene.voice.url = v; dropFileInfo(scene.voice, "v-" + scene.id); commit(scene); },
+        })]) : null);
+}
+function clearVoice(scene) {
+  ["fileId", "name", "mimeType", "durationSec"].forEach((k) => { delete scene.voice[k]; });
+  scene.voice.url = "";
+  commit(scene);
+  render("v-" + scene.id + "-url");
 }
 const picker = () => (window.ReelPicker && window.ReelPicker.enabled ? window.ReelPicker : null);
 const FILE_KEYS = ["fileId", "name", "mimeType", "durationSec"];
@@ -775,7 +790,7 @@ function thumbBox(kind, file, cls) {
     file && file.durationSec ? h("span", { class: "thumb-dur", text: clock(file.durationSec) }) : null);
   return { box, img };
 }
-function pickRow(scene, kind, base) {
+function pickRow(scene, kind, base, cardTools) {
   const P = picker();
   if (!P) return null;
   const t = kind === "audio" ? scene.voice : primary(scene);
@@ -789,11 +804,11 @@ function pickRow(scene, kind, base) {
     const th = kind === "audio" ? null : thumbBox(kind, null, "small");
     if (th) P.thumb({ id: t.fileId }, th.img);
     card = h("div", { class: "chosen", id: base + "-chosen" },
-      th ? th.box : icon("mic", "ic sm"),
+      th ? th.box : h("span", { class: "chosen-ic" }, icon("mic", "ic sm")),
       h("span", { class: "chosen-text" },
         h("span", { class: "chosen-name", text: t.name }),
         t.durationSec ? h("span", { class: "chosen-dur", text: clock(t.durationSec) }) : null),
-      btn);
+      h("div", { class: "chosen-actions" }, btn, cardTools ? cardTools() : null));
   }
   return h("div", { class: "pickrow", id: base + "-pickrow" }, card,
     h("span", { class: "pickmsg", id: base + "-pickmsg", role: "status" }));
