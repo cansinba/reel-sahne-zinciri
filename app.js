@@ -356,7 +356,122 @@ function commit(scene) {
   store.save(reel);
   refreshMeta();
   if (scene) refreshScene(scene);
+  planChanged();
 }
+const SYNC_WAIT = 1200;
+const sync = newSync("");
+function newSync(folderId) {
+  return { folderId, checked: false, checking: false, asked: false, fileId: null, bad: new Set(), known: {}, base: "",
+    off: "", lastKey: "", timer: null, busy: false, needsAuth: false };
+}
+function resetSync(folderId) { clearTimeout(sync.timer); Object.assign(sync, newSync(folderId)); }
+function planKey(r) {
+  const { updatedAt, driveFolderName, driveFolderNameId, ...rest } = r;
+  return JSON.stringify(rest);
+}
+function syncActive() {
+  const P = picker();
+  return !!(P && P.plans && sync.checked && !sync.off && sync.folderId && sync.folderId === M.folderIdOf(reel.driveFolder));
+}
+function planChanged() {
+  if (!picker()) return;
+  const id = M.folderIdOf(reel.driveFolder);
+  if (id !== sync.folderId) { resetSync(id); checkPlan(); return; }
+  if (!syncActive()) return;
+  clearTimeout(sync.timer);
+  sync.timer = setTimeout(flushPlan, SYNC_WAIT);
+}
+async function checkPlan() {
+  const P = picker();
+  const id = M.folderIdOf(reel.driveFolder);
+  if (!P || !P.plans || !id || sync.checked || sync.checking || !P.hasToken()) return false;
+  if (sync.folderId !== id) resetSync(id);
+  sync.checking = true;
+  try {
+    const files = await P.plans(id);
+    if (M.folderIdOf(reel.driveFolder) !== id) return false;
+    for (const f of files) {
+      let loaded;
+      try { loaded = M.normalizeReel(JSON.parse(await P.readPlan(f.id))); } catch (e) {
+        if (e && e.code && e.code !== "nowrite") throw e;
+        sync.bad.add(f.id);
+        sync.known[f.id] = f.modifiedTime;
+        continue;
+      }
+      if (M.folderIdOf(reel.driveFolder) !== id) return false;
+      sync.checked = true;
+      sync.known[f.id] = f.modifiedTime;
+      sync.base = f.modifiedTime || "";
+      sync.fileId = f.id;
+      if (reel.scenes.length) { sync.off = "conflict"; return false; }
+      reel = { ...loaded, driveFolder: reel.driveFolder,
+        driveFolderName: reel.driveFolderNameId === id ? reel.driveFolderName : loaded.driveFolderName,
+        driveFolderNameId: reel.driveFolderNameId === id ? reel.driveFolderNameId : loaded.driveFolderNameId };
+      store.save(reel);
+      sync.lastKey = planKey(reel);
+      if (!P.canWrite()) sync.off = "readonly";
+      ui.open = null; ui.confirmScene = null; ui.confirmClip = null;
+      render();
+      return true;
+    }
+    sync.checked = true;
+    if (!P.canWrite()) sync.off = "readonly";
+    else planChanged();
+    return false;
+  } catch {
+    return false;
+  } finally {
+    sync.checking = false;
+  }
+}
+async function flushPlan() {
+  const P = picker();
+  clearTimeout(sync.timer);
+  if (!syncActive() || sync.busy) return;
+  const key = planKey(reel);
+  if (key === sync.lastKey) return;
+  if (!reel.scenes.length && !sync.fileId) return;
+  if (!P.hasToken()) { sync.needsAuth = true; return; }
+  sync.busy = true;
+  const text = M.exportJSON(reel);
+  const folderId = sync.folderId;
+  let retry = 0;
+  try {
+    const files = await P.plans(folderId);
+    if (files.some((f) => f.modifiedTime > sync.base && sync.known[f.id] !== f.modifiedTime)) { sync.off = "conflict"; return; }
+    const order = [sync.fileId, ...files.map((f) => f.id)].filter((x, i, a) => x && !sync.bad.has(x) && a.indexOf(x) === i);
+    let done = null;
+    for (const id of order) {
+      try { done = await P.writePlan(id, text); break; } catch (e) {
+        if (e.code !== "nowrite") throw e;
+        sync.bad.add(id);
+      }
+    }
+    if (!done) {
+      try { done = await P.createPlan(folderId, text); } catch (e) {
+        if (e.code === "nowrite") { sync.off = "nowrite"; return; }
+        throw e;
+      }
+    }
+    sync.fileId = done.id;
+    sync.known[done.id] = done.modifiedTime;
+    if (done.modifiedTime > sync.base) sync.base = done.modifiedTime;
+    sync.lastKey = key;
+  } catch (e) {
+    if (e && e.code === "auth") sync.needsAuth = true;
+    else retry = 5000;
+  } finally {
+    sync.busy = false;
+  }
+  if (syncActive() && !sync.needsAuth && planKey(reel) !== sync.lastKey) sync.timer = setTimeout(flushPlan, retry || SYNC_WAIT);
+}
+function afterSignIn() {
+  sync.needsAuth = false;
+  if (!sync.checked) return checkPlan();
+  planChanged();
+  return Promise.resolve(false);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushPlan(); });
 function reorderSync() {
   reel.scenes.forEach((s, i) => { s.order = i; });
 }
@@ -426,6 +541,7 @@ function lookupFolderName() {
   const id = M.folderIdOf(reel.driveFolder);
   const el = document.getElementById("reel-folder-name");
   if (el) el.textContent = folderNameText();
+  if (P && P.preload && id) P.preload();
   if (!P || !P.folderName || !id || reel.driveFolderNameId === id) return;
   folderTimer = setTimeout(() => {
     P.folderName(id).then((name) => {
@@ -466,7 +582,7 @@ function chain() {
   ol.append(h("li", { class: "link add" },
     h("button", {
       id: "add-scene", class: "node addnode", type: "button",
-      onClick: addScene, onKeydown: chainKeys,
+      onClick: addSceneTap, onKeydown: chainKeys,
     },
       h("span", { class: "bead" }, icon("plus")),
       h("span", { class: "node-text" },
@@ -554,6 +670,19 @@ function toggle(id) {
 function scrollToNode(id) {
   const n = document.getElementById("node-" + id);
   if (n) n.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+function addSceneTap() {
+  const P = picker();
+  const id = M.folderIdOf(reel.driveFolder);
+  if (!P || !P.plans || !id || reel.scenes.length || sync.checked || sync.asked) { addScene(); return; }
+  if (sync.folderId !== id) resetSync(id);
+  sync.asked = true;
+  let p;
+  try { p = P.authorize(); } catch { p = Promise.resolve(null); }
+  p.then((ok) => (ok ? checkPlan() : false), () => false).then((loaded) => {
+    if (loaded) { const n = document.getElementById("add-scene"); if (n) n.focus(); }
+    else addScene();
+  });
 }
 function addScene() {
   const s = M.newScene(reel.scenes.length);
@@ -851,6 +980,7 @@ async function runPick(scene, kind, base) {
   }
   if (!ok) return;
   lookupFolderName();
+  afterSignIn();
   const f = await openSheet(scene, kind, base);
   if (!f || !f.id) return;
   const t = kind === "audio" ? scene.voice : ensurePrimary(scene);
@@ -965,6 +1095,10 @@ function actions(scene) {
       icon("check"), "Kaydet"));
 }
 function saveAndClose(scene) {
+  const P = picker();
+  if (P && P.plans && sync.needsAuth) {
+    try { P.authorize().then((ok) => { if (ok) afterSignIn(); }, () => {}); } catch {   }
+  }
   scene.saved = true;
   commit();
   ui.flash = "Kaydedildi";
@@ -1051,6 +1185,7 @@ if (window.visualViewport) {
 window.__reel = {
   get: () => JSON.parse(JSON.stringify(reel)),
   set: (r) => { reel = M.normalizeReel(r); ui.open = null; render(); lookupFolderName(); },
+  sync: () => ({ folderId: sync.folderId, checked: sync.checked, fileId: sync.fileId, off: sync.off, needsAuth: sync.needsAuth, busy: sync.busy, bad: [...sync.bad] }),
 };
 render();
 lookupFolderName();

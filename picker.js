@@ -3,6 +3,9 @@
   "use strict";
   var cfg = window.REEL_CONFIG || {};
   var SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+  var FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+  var UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
+  var PLAN_NAME = "reel-sahne-zinciri.json", PLAN_MIME = "application/json";
   var GIS_JS = "https://accounts.google.com/gsi/client";
   var FILES = "https://www.googleapis.com/drive/v3/files";
   var LOAD_TIMEOUT = 15000;
@@ -28,24 +31,27 @@
     }
     return loading;
   }
-  var tokenClient = null, token = null, tokenExp = 0, pending = null;
-  function granted(r) {
+  var tokenClient = null, token = null, tokenExp = 0, pending = null, writable = false;
+  function granted(r, scope) {
     var o = window.google.accounts.oauth2;
-    if (o.hasGrantedAllScopes) { try { return o.hasGrantedAllScopes(r, SCOPE); } catch (e) {   } }
-    return String(r.scope || "").split(" ").indexOf(SCOPE) >= 0;
+    if (o.hasGrantedAllScopes) { try { return o.hasGrantedAllScopes(r, scope); } catch (e) {   } }
+    return String(r.scope || "").split(" ").indexOf(scope) >= 0;
   }
+  function gisReady() { return !!(window.google && window.google.accounts && window.google.accounts.oauth2); }
+  function hasToken() { return !!token && Date.now() < tokenExp - 60000; }
   function requestToken() {
     return new Promise(function (resolve, reject) {
       pending = { resolve: resolve, reject: reject };
       if (!tokenClient) {
         tokenClient = window.google.accounts.oauth2.initTokenClient({
           client_id: cfg.GOOGLE_CLIENT_ID,
-          scope: SCOPE,
+          scope: SCOPE + " " + FILE_SCOPE,
           callback: function (r) {
             var p = pending; pending = null;
             if (!p) return;
-            if (r && r.access_token && granted(r)) {
+            if (r && r.access_token && granted(r, SCOPE)) {
               token = r.access_token;
+              writable = granted(r, FILE_SCOPE);
               tokenExp = Date.now() + (Number(r.expires_in) || 3600) * 1000;
               p.resolve(true);
             } else if (r && r.access_token) p.reject(fail("denied"));
@@ -65,9 +71,11 @@
     });
   }
   function authorize() {
-    if (token && Date.now() < tokenExp - 60000) return Promise.resolve(true);
+    if (hasToken()) return Promise.resolve(true);
+    if (gisReady()) return requestToken();
     return ready().then(requestToken);
   }
+  function preload() { if (!gisReady()) ready().catch(function () {}); }
   var cache = {};
   function matches(f, kind) {
     var t = String(f.mimeType || "");
@@ -172,6 +180,45 @@
     };
     return next();
   }
+  function call(url, opts) {
+    if (!hasToken()) return Promise.reject(fail("auth"));
+    opts = opts || {};
+    opts.headers = Object.assign({ Authorization: "Bearer " + token }, opts.headers || {});
+    return fetch(url, opts).catch(function () { throw fail("network"); }).then(function (res) {
+      if (res.ok) return res;
+      if (res.status === 401) { token = null; tokenExp = 0; throw fail("auth"); }
+      return res.text().then(function (t) { return t; }, function () { return ""; }).then(function (t) {
+        if ((res.status === 403 && !/rateLimit/i.test(t)) || res.status === 404) throw fail("nowrite");
+        throw fail("network");
+      });
+    });
+  }
+  function plans(folderId) {
+    var p = new URLSearchParams({
+      q: "'" + String(folderId).replace(/'/g, "") + "' in parents and name = '" + PLAN_NAME + "' and mimeType = '" + PLAN_MIME + "' and trashed = false",
+      fields: "files(id,modifiedTime)", orderBy: "modifiedTime desc", pageSize: "20", supportsAllDrives: "true", includeItemsFromAllDrives: "true" });
+    return call(FILES + "?" + p.toString()).then(function (res) { return res.json(); }).then(function (b) { return b.files || []; });
+  }
+  function readPlan(id) {
+    return call(FILES + "/" + encodeURIComponent(id) + "?alt=media&supportsAllDrives=true").then(function (res) { return res.text(); });
+  }
+  var META = "&supportsAllDrives=true&fields=id,modifiedTime";
+  function writePlan(id, text) {
+    if (!writable) return Promise.reject(fail("nowrite"));
+    return call(UPLOAD + "/" + encodeURIComponent(id) + "?uploadType=media" + META,
+      { method: "PATCH", headers: { "Content-Type": PLAN_MIME }, body: text }).then(function (res) { return res.json(); });
+  }
+  function createPlan(folderId, text) {
+    if (!writable) return Promise.reject(fail("nowrite"));
+    var b = "plan" + Math.random().toString(36).slice(2);
+    var body = "--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
+      JSON.stringify({ name: PLAN_NAME, mimeType: PLAN_MIME, parents: [folderId] }) +
+      "\r\n--" + b + "\r\nContent-Type: " + PLAN_MIME + "\r\n\r\n" + text + "\r\n--" + b + "--";
+    return call(UPLOAD + "?uploadType=multipart" + META,
+      { method: "POST", headers: { "Content-Type": "multipart/related; boundary=" + b }, body: body }).then(function (res) { return res.json(); });
+  }
   window.ReelPicker = { enabled: configured && !inApp, configured: configured, inApp: inApp,
-    authorize: authorize, list: list, folderName: folderName, cached: cached, thumb: thumb, release: release, known: known };
+    authorize: authorize, list: list, folderName: folderName, cached: cached, thumb: thumb, release: release, known: known,
+    preload: preload, hasToken: hasToken, canWrite: function () { return hasToken() && writable; },
+    plans: plans, readPlan: readPlan, writePlan: writePlan, createPlan: createPlan };
 })();
