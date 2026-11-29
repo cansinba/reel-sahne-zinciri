@@ -462,18 +462,19 @@ function flushPlan(ctx = sync, r = null) {
 async function writePlanNow(ctx, fixed) {
   const P = picker();
   const r = fixed || reel;
-  if (ctx.off || !ctx.checked) return;
+  if (ctx.off) return ctx.off;
+  if (!ctx.checked) return "unchecked";
   const key = planKey(r);
-  if (key === ctx.lastKey) return;
-  if (!r.scenes.length && !ctx.fileId) return;
-  if (!P.hasToken()) { ctx.needsAuth = true; return; }
+  if (key === ctx.lastKey) return ctx.fileId ? "same" : "empty";
+  if (!r.scenes.length && !ctx.fileId) return "empty";
+  if (!P.hasToken()) { ctx.needsAuth = true; return "auth"; }
   ctx.busy = true;
   const text = M.exportJSON(r);
   const folderId = ctx.folderId;
-  let retry = 0;
+  let retry = 0, status = "written";
   try {
     const files = await P.plans(folderId);
-    if (files.some((f) => f.modifiedTime > ctx.base && ctx.known[f.id] !== f.modifiedTime)) { ctx.off = "conflict"; return; }
+    if (files.some((f) => f.modifiedTime > ctx.base && ctx.known[f.id] !== f.modifiedTime)) { ctx.off = "conflict"; return "conflict"; }
     const order = [ctx.fileId, ...files.map((f) => f.id)].filter((x, i, a) => x && !ctx.bad.has(x) && a.indexOf(x) === i);
     let done = null;
     for (const id of order) {
@@ -484,7 +485,7 @@ async function writePlanNow(ctx, fixed) {
     }
     if (!done) {
       try { done = await P.createPlan(folderId, text); } catch (e) {
-        if (e.code === "nowrite") { ctx.off = "nowrite"; return; }
+        if (e.code === "nowrite") { ctx.off = "nowrite"; return "nowrite"; }
         throw e;
       }
     }
@@ -493,13 +494,53 @@ async function writePlanNow(ctx, fixed) {
     if (done.modifiedTime > ctx.base) ctx.base = done.modifiedTime;
     ctx.lastKey = key;
   } catch (e) {
-    if (e && e.code === "auth") ctx.needsAuth = true;
-    else retry = 5000;
+    if (e && e.code === "auth") { ctx.needsAuth = true; status = "auth"; }
+    else { retry = 5000; status = "network"; }
   } finally {
     ctx.busy = false;
   }
-  if (fixed) { if (retry && planKey(fixed) !== ctx.lastKey) ctx.timer = setTimeout(() => flushPlan(ctx, fixed), retry); return; }
+  if (fixed) { if (retry && planKey(fixed) !== ctx.lastKey) ctx.timer = setTimeout(() => flushPlan(ctx, fixed), retry); return status; }
   if (ctx === sync && syncActive() && !ctx.needsAuth && planKey(reel) !== ctx.lastKey) ctx.timer = setTimeout(() => flushPlan(), retry || SYNC_WAIT);
+  return status;
+}
+async function saveReelNow() {
+  const P = picker();
+  if (!P || !P.plans) return;
+  setReelMsg("");
+  if (ui.flash) { clearTimeout(ui.flashTimer); ui.flash = ""; refreshMeta(); }
+  let p = null;
+  if (!P.hasToken()) { try { p = P.authorize(); } catch { p = Promise.resolve(null); } }
+  try { if (p && !(await p)) return; } catch (e) { setReelMsg(PICK_MSG[e && e.code] || PICK_MSG.network); return; }
+  sync.needsAuth = false;
+  const id = M.folderIdOf(reel.driveFolder);
+  if (sync.folderId !== id) resetSync(id);
+  if (!sync.checked) { await checkPlan(); if (!sync.checked) { setReelMsg(PICK_MSG.network); return; } }
+  const ctx = sync;
+  clearTimeout(ctx.timer);
+  if (ctx.running) await ctx.running;
+  if (ctx !== sync) return;
+  ctx.running = writePlanNow(ctx, null);
+  const st = await ctx.running;
+  if (st === "written" || st === "same") flashSaved();
+  else if (st === "readonly" || st === "nowrite") setReelMsg(PICK_MSG.denied);
+  else if (st === "network") setReelMsg(PICK_MSG.network);
+}
+function setReelMsg(t) { const m = document.getElementById("reel-save-msg"); if (m) m.textContent = t; }
+function flashSaved() {
+  ui.flash = "Kaydedildi";
+  refreshMeta();
+  clearTimeout(ui.flashTimer);
+  ui.flashTimer = setTimeout(() => { ui.flash = ""; refreshMeta(); }, 2200);
+}
+function resetReel() {
+  if (syncActive()) { const ctx = sync, snap = JSON.parse(JSON.stringify(reel)); Promise.resolve(ctx.running).then(() => flushPlan(ctx, snap)); }
+  resetSync("");
+  reel = M.emptyReel();
+  store.save(reel);
+  rememberReel(reel);
+  Object.assign(ui, { open: null, confirmScene: null, confirmClip: null, confirmReset: false, titleDone: false, flash: "" });
+  render("reel-title");
+  window.scrollTo(0, 0);
 }
 function afterSignIn() {
   sync.needsAuth = false;
@@ -1258,7 +1299,17 @@ function whatsAppButton() {
   return [a, h("p", { class: "clipinfo", id: "wa-msg", role: "status" })];
 }
 function footer() {
-  return h("footer", { class: "wrap tools" }, ...whatsAppButton());
+  const P = picker();
+  return h("footer", { class: "wrap tools" }, ...whatsAppButton(),
+    P && P.plans ? h("button", { id: "reel-save", class: "btn ghost wide", type: "button", onClick: () => saveReelNow() }, icon("check"), "Kaydet") : null,
+    P && P.plans ? h("p", { class: "clipinfo bad", id: "reel-save-msg", role: "status" }) : null,
+    h("div", { class: "reset-zone" },
+      ui.confirmReset
+        ? h("div", { class: "confirm reset-confirm", role: "group", "aria-label": "Sıfırla" },
+            h("div", { class: "confirm-btns" },
+              h("button", { id: "reset-cancel", class: "btn ghost", type: "button", onClick: () => { ui.confirmReset = false; render("reel-reset"); } }, "Vazgeç"),
+              h("button", { id: "reset-yes", class: "btn dangerfill", type: "button", onClick: resetReel }, "Sıfırla")))
+        : h("button", { id: "reel-reset", class: "btn resetbtn", type: "button", onClick: () => { ui.confirmReset = true; render("reset-cancel"); } }, "Sıfırla")));
 }
 if (window.visualViewport) {
   app.addEventListener("focusin", (e) => {
