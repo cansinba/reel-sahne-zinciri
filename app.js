@@ -295,6 +295,7 @@ const ui = {
   confirmClip: null,
   flash: "",
   flashTimer: null,
+  titleDone: false,
 };
 const app = document.getElementById("app");
 function loadReel() {
@@ -510,8 +511,11 @@ function render(focusId) {
   const keepId = focusId || (active && active.id) || null;
   const sel = active && "selectionStart" in active && active.id === keepId && !focusId
     ? [active.selectionStart, active.selectionEnd] : null;
-  ui.step1 = !stepDone();
-  app.replaceChildren(header(), ui.step1 ? "" : chain(), ui.step1 ? "" : footer());
+  if (titleStep()) app.replaceChildren(titleAsk());
+  else {
+    ui.step1 = !stepDone();
+    app.replaceChildren(header(), ui.step1 ? "" : chain(), ui.step1 ? "" : footer());
+  }
   reel.scenes.forEach((sc) => { const rh = document.querySelector(`[data-range="${sc.id}"]`); if (rh) setRangeState(rh, primary(sc), "v0-" + sc.id); });
   app.querySelectorAll("textarea").forEach(autosize);
   refreshMeta();
@@ -522,6 +526,28 @@ function render(focusId) {
       if (sel && el.setSelectionRange) { try { el.setSelectionRange(sel[0], sel[1]); } catch {   } }
     }
   }
+}
+function titleStep() {
+  return !ui.titleDone && reel.scenes.length === 0;
+}
+function titleAsk() {
+  const next = h("button", { id: "title-next", class: "btn primary wide", type: "submit", lang: "en", disabled: !reel.title.trim() }, "Next");
+  return h("main", { class: "wrap ask" },
+    h("form", {
+      class: "ask-form", novalidate: true,
+      onSubmit: (e) => {
+        e.preventDefault();
+        if (!reel.title.trim()) return;
+        ui.titleDone = true;
+        render("reel-folder");
+      },
+    },
+      h("label", { for: "reel-title", class: "ask-q", text: "Reel başlığımız nedir?" }),
+      h("input", {
+        id: "reel-title", class: "inp ask-inp", type: "text", value: reel.title, autocomplete: "off", enterkeyhint: "go",
+        onInput: (e) => { reel.title = e.target.value; commit(); next.disabled = !reel.title.trim(); },
+      }),
+      next));
 }
 function stepDone() {
   return reel.scenes.length > 0 || !!(reel.title.trim() && M.folderIdOf(reel.driveFolder));
@@ -1184,7 +1210,7 @@ if (window.visualViewport) {
 }
 window.__reel = {
   get: () => JSON.parse(JSON.stringify(reel)),
-  set: (r) => { reel = M.normalizeReel(r); ui.open = null; render(); lookupFolderName(); },
+  set: (r) => { reel = M.normalizeReel(r); ui.open = null; ui.titleDone = !!reel.title.trim(); render(); lookupFolderName(); },
   sync: () => ({ folderId: sync.folderId, checked: sync.checked, fileId: sync.fileId, off: sync.off, needsAuth: sync.needsAuth, busy: sync.busy, bad: [...sync.bad] }),
 };
 render();

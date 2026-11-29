@@ -146,6 +146,11 @@ button:disabled { cursor: default; opacity: .38; }
 @media (min-width: 760px) {
   .titlebar { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); align-items: start; gap: var(--sp-5); }
 }
+.ask { min-height: 60vh; min-height: 60svh; display: grid; align-content: center; padding-top: var(--sp-6); }
+.ask-form { display: grid; gap: var(--sp-4); text-align: center; }
+.ask-q { font-family: var(--font-head); font-weight: 800; font-size: var(--fs-title); line-height: 1.2; color: var(--color-ink); }
+.ask-inp { text-align: center; font-family: var(--font-head); font-weight: 700; font-size: var(--fs-xl); min-height: 56px; }
+.ask-form .btn[disabled] { opacity: .45; cursor: default; }
 .chain { list-style: none; margin: 0; padding: 0; }
 .link { position: relative; padding-bottom: var(--sp-3); }
 .link::before {
