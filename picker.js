@@ -39,6 +39,22 @@
   }
   function gisReady() { return !!(window.google && window.google.accounts && window.google.accounts.oauth2); }
   function hasToken() { return !!token && Date.now() < tokenExp - 60000; }
+  var TOKEN_KEY = "reel-sahne-zinciri:gtoken";
+  function keepToken() {
+    try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ t: token, e: tokenExp, w: writable })); } catch (e) {   }
+  }
+  function dropToken() {
+    token = null; tokenExp = 0;
+    try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) {   }
+  }
+  var signedBefore = false;
+  if (configured && !inApp) {
+    try {
+      var kept = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null");
+      if (kept && kept.t && Number(kept.e) > Date.now() + 60000) { token = kept.t; tokenExp = Number(kept.e); writable = !!kept.w; signedBefore = true; }
+      else sessionStorage.removeItem(TOKEN_KEY);
+    } catch (e) {   }
+  }
   function requestToken() {
     return new Promise(function (resolve, reject) {
       pending = { resolve: resolve, reject: reject };
@@ -53,6 +69,8 @@
               token = r.access_token;
               writable = granted(r, FILE_SCOPE);
               tokenExp = Date.now() + (Number(r.expires_in) || 3600) * 1000;
+              signedBefore = true;
+              keepToken();
               p.resolve(true);
             } else if (r && r.access_token) p.reject(fail("denied"));
             else p.reject(fail(r && r.error === "access_denied" ? "denied" : "network"));
@@ -67,7 +85,7 @@
           },
         });
       }
-      tokenClient.requestAccessToken({ prompt: "" });
+      tokenClient.requestAccessToken({ prompt: signedBefore ? "" : "select_account" });
     });
   }
   function authorize() {
@@ -101,7 +119,7 @@
     return fetch(FILES + "?" + p.toString(), { headers: { Authorization: "Bearer " + token } })
       .catch(function () { throw fail("network"); })
       .then(function (res) {
-        if (res.status === 401) { token = null; tokenExp = 0; throw fail("auth"); }
+        if (res.status === 401) { dropToken(); throw fail("auth"); }
         if (res.status === 403 || res.status === 404) throw fail("folder");
         if (!res.ok) throw fail("network");
         return res.json();
@@ -186,7 +204,7 @@
     opts.headers = Object.assign({ Authorization: "Bearer " + token }, opts.headers || {});
     return fetch(url, opts).catch(function () { throw fail("network"); }).then(function (res) {
       if (res.ok) return res;
-      if (res.status === 401) { token = null; tokenExp = 0; throw fail("auth"); }
+      if (res.status === 401) { dropToken(); throw fail("auth"); }
       return res.text().then(function (t) { return t; }, function () { return ""; }).then(function (t) {
         if ((res.status === 403 && !/rateLimit/i.test(t)) || res.status === 404) throw fail("nowrite");
         throw fail("network");
@@ -217,8 +235,13 @@
     return call(UPLOAD + "?uploadType=multipart" + META,
       { method: "POST", headers: { "Content-Type": "multipart/related; boundary=" + b }, body: body }).then(function (res) { return res.json(); });
   }
+  function folderVisible(folderId) {
+    if (!hasToken()) return Promise.resolve(null);
+    return fetch(FILES + "/" + encodeURIComponent(folderId) + "?supportsAllDrives=true&fields=id", { headers: { Authorization: "Bearer " + token } })
+      .then(function (res) { return res.ok ? true : res.status === 403 || res.status === 404 ? false : null; }, function () { return null; });
+  }
   window.ReelPicker = { enabled: configured && !inApp, configured: configured, inApp: inApp,
     authorize: authorize, list: list, folderName: folderName, cached: cached, thumb: thumb, release: release, known: known,
     preload: preload, hasToken: hasToken, canWrite: function () { return hasToken() && writable; },
-    plans: plans, readPlan: readPlan, writePlan: writePlan, createPlan: createPlan };
+    folderVisible: folderVisible, plans: plans, readPlan: readPlan, writePlan: writePlan, createPlan: createPlan };
 })();

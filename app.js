@@ -246,6 +246,22 @@ function importJSON(text) {
 }
 return { VERSION, SHOW_MISSING, uid, newClip, newScene, emptyReel, normalizeReel, parseTime, fmt, fmtTotal, fmtInput, clipInfo, computedDuration, computedDurationAll, moveScene, missing, totals, sceneLabel, folderIdOf, isHttpUrl, toText, toWhatsApp, WA_MAX_URL, whatsAppHref, allSaved, exportJSON, importJSON };
 })());
+const LAST_KEY = "reel-sahne-zinciri:last";
+function rememberReel(r) {
+  try {
+    const title = typeof r.title === "string" ? r.title : "", driveFolder = typeof r.driveFolder === "string" ? r.driveFolder : "";
+    if (title.trim() || driveFolder.trim()) localStorage.setItem(LAST_KEY, JSON.stringify({ title, driveFolder }));
+    else localStorage.removeItem(LAST_KEY);
+  } catch {   }
+}
+function recallReel() {
+  try {
+    const o = JSON.parse(localStorage.getItem(LAST_KEY) || "null");
+    if (!o || typeof o !== "object") return null;
+    const title = typeof o.title === "string" ? o.title : "", driveFolder = typeof o.driveFolder === "string" ? o.driveFolder : "";
+    return title.trim() || driveFolder.trim() ? { title, driveFolder } : null;
+  } catch { return null; }
+}
 const STORAGE_KEYS = { local: ["reel-sahne-zinciri:v1"], session: ["reel-sahne-zinciri:view"] };
 function clearStoredData() {
   try { STORAGE_KEYS.local.forEach((k) => localStorage.removeItem(k)); } catch {   }
@@ -289,13 +305,15 @@ function createLocalStore(key = DEFAULT_KEY) {
 clearStoredData();
 const store = createMemoryStore();
 let reel = loadReel();
+const remembered = recallReel();
+if (remembered) Object.assign(reel, remembered);
 const ui = {
   open: null,
   confirmScene: null,
   confirmClip: null,
   flash: "",
   flashTimer: null,
-  titleDone: false,
+  titleDone: !!remembered,
 };
 const app = document.getElementById("app");
 function loadReel() {
@@ -357,15 +375,16 @@ function commit(scene) {
   store.save(reel);
   refreshMeta();
   if (scene) refreshScene(scene);
+  rememberReel(reel);
   planChanged();
 }
 const SYNC_WAIT = 1200;
-const sync = newSync("");
+let sync = newSync("");
 function newSync(folderId) {
   return { folderId, checked: false, checking: false, asked: false, fileId: null, bad: new Set(), known: {}, base: "",
-    off: "", lastKey: "", timer: null, busy: false, needsAuth: false };
+    off: "", lastKey: "", timer: null, busy: false, running: null, needsAuth: false };
 }
-function resetSync(folderId) { clearTimeout(sync.timer); Object.assign(sync, newSync(folderId)); }
+function resetSync(folderId) { clearTimeout(sync.timer); sync = newSync(folderId); }
 function planKey(r) {
   const { updatedAt, driveFolderName, driveFolderNameId, ...rest } = r;
   return JSON.stringify(rest);
@@ -380,97 +399,136 @@ function planChanged() {
   if (id !== sync.folderId) { resetSync(id); checkPlan(); return; }
   if (!syncActive()) return;
   clearTimeout(sync.timer);
-  sync.timer = setTimeout(flushPlan, SYNC_WAIT);
+  sync.timer = setTimeout(() => flushPlan(), SYNC_WAIT);
+}
+function planLoading() {
+  return !!(picker() && sync.checking && !reel.scenes.length);
 }
 async function checkPlan() {
   const P = picker();
   const id = M.folderIdOf(reel.driveFolder);
-  if (!P || !P.plans || !id || sync.checked || sync.checking || !P.hasToken()) return false;
+  if (!P || !P.plans || !id || !P.hasToken()) return false;
   if (sync.folderId !== id) resetSync(id);
-  sync.checking = true;
+  const ctx = sync;
+  if (ctx.checked || ctx.checking) return false;
+  ctx.checking = true;
+  render();
   try {
     const files = await P.plans(id);
-    if (M.folderIdOf(reel.driveFolder) !== id) return false;
     for (const f of files) {
+      if (ctx !== sync) return false;
       let loaded;
       try { loaded = M.normalizeReel(JSON.parse(await P.readPlan(f.id))); } catch (e) {
         if (e && e.code && e.code !== "nowrite") throw e;
-        sync.bad.add(f.id);
-        sync.known[f.id] = f.modifiedTime;
+        ctx.bad.add(f.id);
+        ctx.known[f.id] = f.modifiedTime;
         continue;
       }
-      if (M.folderIdOf(reel.driveFolder) !== id) return false;
-      sync.checked = true;
-      sync.known[f.id] = f.modifiedTime;
-      sync.base = f.modifiedTime || "";
-      sync.fileId = f.id;
-      if (reel.scenes.length) { sync.off = "conflict"; return false; }
+      if (ctx !== sync) return false;
+      ctx.checked = true;
+      ctx.known[f.id] = f.modifiedTime;
+      ctx.base = f.modifiedTime || "";
+      ctx.fileId = f.id;
+      if (reel.scenes.length) { ctx.off = "conflict"; return false; }
       reel = { ...loaded, driveFolder: reel.driveFolder,
         driveFolderName: reel.driveFolderNameId === id ? reel.driveFolderName : loaded.driveFolderName,
         driveFolderNameId: reel.driveFolderNameId === id ? reel.driveFolderNameId : loaded.driveFolderNameId };
       store.save(reel);
-      sync.lastKey = planKey(reel);
-      if (!P.canWrite()) sync.off = "readonly";
-      ui.open = null; ui.confirmScene = null; ui.confirmClip = null;
-      render();
+      rememberReel(reel);
+      ctx.lastKey = planKey(reel);
+      if (!P.canWrite()) ctx.off = "readonly";
+      ui.open = null; ui.confirmScene = null; ui.confirmClip = null; ui.titleDone = true;
       return true;
     }
-    sync.checked = true;
-    if (!P.canWrite()) sync.off = "readonly";
+    if (ctx !== sync) return false;
+    ctx.checked = true;
+    if (!P.canWrite()) ctx.off = "readonly";
     else planChanged();
     return false;
   } catch {
     return false;
   } finally {
-    sync.checking = false;
+    ctx.checking = false;
+    if (ctx === sync) render();
   }
 }
-async function flushPlan() {
+function flushPlan(ctx = sync, r = null) {
+  clearTimeout(ctx.timer);
+  if (ctx === sync && !r && !syncActive()) return Promise.resolve();
+  if (ctx.busy) return ctx.running;
+  ctx.running = writePlanNow(ctx, r);
+  return ctx.running;
+}
+async function writePlanNow(ctx, fixed) {
   const P = picker();
-  clearTimeout(sync.timer);
-  if (!syncActive() || sync.busy) return;
-  const key = planKey(reel);
-  if (key === sync.lastKey) return;
-  if (!reel.scenes.length && !sync.fileId) return;
-  if (!P.hasToken()) { sync.needsAuth = true; return; }
-  sync.busy = true;
-  const text = M.exportJSON(reel);
-  const folderId = sync.folderId;
+  const r = fixed || reel;
+  if (ctx.off || !ctx.checked) return;
+  const key = planKey(r);
+  if (key === ctx.lastKey) return;
+  if (!r.scenes.length && !ctx.fileId) return;
+  if (!P.hasToken()) { ctx.needsAuth = true; return; }
+  ctx.busy = true;
+  const text = M.exportJSON(r);
+  const folderId = ctx.folderId;
   let retry = 0;
   try {
     const files = await P.plans(folderId);
-    if (files.some((f) => f.modifiedTime > sync.base && sync.known[f.id] !== f.modifiedTime)) { sync.off = "conflict"; return; }
-    const order = [sync.fileId, ...files.map((f) => f.id)].filter((x, i, a) => x && !sync.bad.has(x) && a.indexOf(x) === i);
+    if (files.some((f) => f.modifiedTime > ctx.base && ctx.known[f.id] !== f.modifiedTime)) { ctx.off = "conflict"; return; }
+    const order = [ctx.fileId, ...files.map((f) => f.id)].filter((x, i, a) => x && !ctx.bad.has(x) && a.indexOf(x) === i);
     let done = null;
     for (const id of order) {
       try { done = await P.writePlan(id, text); break; } catch (e) {
         if (e.code !== "nowrite") throw e;
-        sync.bad.add(id);
+        ctx.bad.add(id);
       }
     }
     if (!done) {
       try { done = await P.createPlan(folderId, text); } catch (e) {
-        if (e.code === "nowrite") { sync.off = "nowrite"; return; }
+        if (e.code === "nowrite") { ctx.off = "nowrite"; return; }
         throw e;
       }
     }
-    sync.fileId = done.id;
-    sync.known[done.id] = done.modifiedTime;
-    if (done.modifiedTime > sync.base) sync.base = done.modifiedTime;
-    sync.lastKey = key;
+    ctx.fileId = done.id;
+    ctx.known[done.id] = done.modifiedTime;
+    if (done.modifiedTime > ctx.base) ctx.base = done.modifiedTime;
+    ctx.lastKey = key;
   } catch (e) {
-    if (e && e.code === "auth") sync.needsAuth = true;
+    if (e && e.code === "auth") ctx.needsAuth = true;
     else retry = 5000;
   } finally {
-    sync.busy = false;
+    ctx.busy = false;
   }
-  if (syncActive() && !sync.needsAuth && planKey(reel) !== sync.lastKey) sync.timer = setTimeout(flushPlan, retry || SYNC_WAIT);
+  if (fixed) { if (retry && planKey(fixed) !== ctx.lastKey) ctx.timer = setTimeout(() => flushPlan(ctx, fixed), retry); return; }
+  if (ctx === sync && syncActive() && !ctx.needsAuth && planKey(reel) !== ctx.lastKey) ctx.timer = setTimeout(() => flushPlan(), retry || SYNC_WAIT);
 }
 function afterSignIn() {
   sync.needsAuth = false;
   if (!sync.checked) return checkPlan();
   planChanged();
   return Promise.resolve(false);
+}
+function setFolder(v) {
+  const oldId = M.folderIdOf(reel.driveFolder), newId = M.folderIdOf(v);
+  if (picker() && oldId !== newId && reel.scenes.length) {
+    if (syncActive()) {
+      const oldCtx = sync, snap = JSON.parse(JSON.stringify(reel));
+      Promise.resolve(oldCtx.running).then(() => flushPlan(oldCtx, snap));
+      reel = { ...M.emptyReel(), title: reel.title, driveFolder: v };
+      ui.open = null; ui.confirmScene = null; ui.confirmClip = null;
+      resetSync(newId);
+      commit();
+      checkPlan();
+      render();
+      return;
+    }
+    reel.driveFolder = v;
+    resetSync(newId);
+    sync.off = "carried";
+    commit();
+    return;
+  }
+  reel.driveFolder = v;
+  commit();
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushPlan(); });
 function reorderSync() {
@@ -493,6 +551,7 @@ function refreshMeta() {
   }
 }
 function saveStateKids() {
+  if (planLoading()) return [h("span", { id: "plan-loading", text: SHEET_MSG.loading })];
   return ui.flash ? [icon("check", "ic sm"), h("strong", { text: ui.flash })] : [];
 }
 function refreshScene(scene) {
@@ -514,7 +573,8 @@ function render(focusId) {
   if (titleStep()) app.replaceChildren(titleAsk());
   else {
     ui.step1 = !stepDone();
-    app.replaceChildren(header(), ui.step1 ? "" : chain(), ui.step1 ? "" : footer());
+    const hide = ui.step1 || planLoading();
+    app.replaceChildren(header(), hide ? "" : chain(), hide ? "" : footer());
   }
   reel.scenes.forEach((sc) => { const rh = document.querySelector(`[data-range="${sc.id}"]`); if (rh) setRangeState(rh, primary(sc), "v0-" + sc.id); });
   app.querySelectorAll("textarea").forEach(autosize);
@@ -594,7 +654,7 @@ function header() {
         h("label", { for: "reel-folder", class: "eyebrow" }, icon("folder", "ic sm"), h("span", { lang: "en", text: "Drive" }), " klasörü linki:"),
         linkField({
           id: "reel-folder", value: reel.driveFolder, noOut: true,
-          onValue: (v) => { reel.driveFolder = v; commit(); refreshPickButtons(); lookupFolderName(); maybeAdvance(); },
+          onValue: (v) => { setFolder(v); refreshPickButtons(); lookupFolderName(); maybeAdvance(); },
         }),
         h("span", { class: "foldername", id: "reel-folder-name", text: folderNameText() }))),
     h("p", { class: "meta" },
@@ -700,12 +760,14 @@ function scrollToNode(id) {
 function addSceneTap() {
   const P = picker();
   const id = M.folderIdOf(reel.driveFolder);
+  if (sync.checking) return;
   if (!P || !P.plans || !id || reel.scenes.length || sync.checked || sync.asked) { addScene(); return; }
   if (sync.folderId !== id) resetSync(id);
   sync.asked = true;
   let p;
   try { p = P.authorize(); } catch { p = Promise.resolve(null); }
   p.then((ok) => (ok ? checkPlan() : false), () => false).then((loaded) => {
+    if (sync.checking) return;
     if (loaded) { const n = document.getElementById("add-scene"); if (n) n.focus(); }
     else addScene();
   });
@@ -1107,7 +1169,8 @@ function openSheet(scene, kind, base) {
       if (done) return;
       sheet.setAttribute("aria-busy", "false");
       fill(fresh);
-      setStatus(fresh.length ? "" : "empty");
+      if (fresh.length || !P.folderVisible) { setStatus(fresh.length ? "" : "empty"); return; }
+      P.folderVisible(folderId).then((ok) => { if (!done) setStatus(ok === false ? "failed" : "empty"); });
     }, () => {
       if (done) return;
       sheet.setAttribute("aria-busy", "false");
@@ -1211,8 +1274,9 @@ if (window.visualViewport) {
 window.__reel = {
   get: () => JSON.parse(JSON.stringify(reel)),
   set: (r) => { reel = M.normalizeReel(r); ui.open = null; ui.titleDone = !!reel.title.trim(); render(); lookupFolderName(); },
-  sync: () => ({ folderId: sync.folderId, checked: sync.checked, fileId: sync.fileId, off: sync.off, needsAuth: sync.needsAuth, busy: sync.busy, bad: [...sync.bad] }),
+  sync: () => ({ folderId: sync.folderId, checked: sync.checked, checking: sync.checking, fileId: sync.fileId, off: sync.off, needsAuth: sync.needsAuth, busy: sync.busy, bad: [...sync.bad] }),
 };
 render();
 lookupFolderName();
+if (picker()) { resetSync(M.folderIdOf(reel.driveFolder)); checkPlan(); }
 })();
